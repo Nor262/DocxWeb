@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Soạn thảo tài liệu - ONLYOFFICE</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .integration-wrapper {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      background-color: #f3f2f1;
+    }
+    
+    .integration-header {
+      background-color: #ffffff;
+      border-bottom: 1px solid #e0e0e0;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 48px;
+      box-sizing: border-box;
+    }
+    
+    .integration-title-container {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #323130;
+    }
+
+    .integration-btn-back {
+      background: none;
+      border: none;
+      cursor: pointer;
+      color: #ff6f3c;
+      display: flex;
+      align-items: center;
+      padding: 6px;
+      border-radius: 50%;
+      outline: none;
+      transition: background-color 0.2s;
+    }
+
+    .integration-btn-back:hover {
+      background-color: #f3f2f1;
+    }
+
+    .editor-container {
+      flex: 1;
+      width: 100%;
+      height: calc(100vh - 48px);
+      position: relative;
+    }
+
+    .iframe-fallback-placeholder {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 40px;
+      text-align: center;
+      background-color: #f8f9fa;
+      color: #323130;
+      z-index: 10;
+      box-sizing: border-box;
+    }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; height: 100vh; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <div class="integration-wrapper">
+    <div class="integration-header">
+      <div class="integration-title-container">
+        <button class="integration-btn-back" onclick="location.href='/index.html'" title="Quay lại Dashboard">
+          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2.5" fill="none">
+            <line x1="19" y1="12" x2="5" y2="12"></line>
+            <polyline points="12 19 5 12 12 5"></polyline>
+          </svg>
+        </button>
+        <span style="color: #ff6f3c; font-weight: 700;">ONLYOFFICE</span>
+        <span style="color: #a19f9d;">|</span>
+        <span id="doc-title">Đang tải...</span>
+      </div>
+      <div style="font-size: 13px; color: #107c41; display: flex; align-items: center; gap: 6px;">
+        <span style="display:inline-block; width:8px; height:8px; background-color:#107c41; border-radius:50%;"></span>
+        <span>Lưu trực tiếp về server DMS</span>
+      </div>
+    </div>
+    
+    <div class="editor-container" id="editor-container">
+      <div class="iframe-fallback-placeholder" id="placeholder">
+        <div style="border: 4px solid #f3f3f3; border-top: 4px solid #ff6f3c; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin-bottom: 16px;"></div>
+        <h3>Đang kết nối máy chủ ONLYOFFICE...</h3>
+        <p style="color: #605e5c; margin-top: 8px;">Nếu quá trình tải lâu, có thể máy chủ ONLYOFFICE chưa được khởi chạy cục bộ.</p>
+      </div>
+    </div>
+  </div>
+
+  <style>
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+  </style>
+
+  <script>
+    // Configuration values (now clean, automated, and internal)
+    const ONLYOFFICE_SERVER = "http://localhost:8080";
+    
+    let docId = null;
+    let docName = '';
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const urlParams = new URLSearchParams(window.location.search);
+      docId = urlParams.get('id');
+      
+      if (!docId) {
+        alert('Thiếu ID tài liệu!');
+        window.location.href = '/index.html';
+        return;
+      }
+
+      // Fetch document name
+      fetch(`/api/documents`)
+        .then(res => res.json())
+        .then(docs => {
+          const doc = docs.find(d => d.id == docId);
+          if (doc) {
+            docName = doc.name;
+            document.getElementById('doc-title').textContent = docName;
+            startOnlyOffice();
+          } else {
+            throw new Error("Không tìm thấy tài liệu");
+          }
+        })
+        .catch(err => {
+          docName = `Document_${docId}.docx`;
+          document.getElementById('doc-title').textContent = docName;
+          startOnlyOffice();
+        });
+    });
+
+    function startOnlyOffice() {
+      // Fetch the server network info to auto-detect LAN IP if accessed via localhost
+      fetch('/api/server-info')
+        .then(res => res.json())
+        .then(info => {
+          let dmsHostUrl = window.location.origin;
+          
+          // If accessing via localhost/127.0.0.1, ONLYOFFICE inside Docker container cannot connect back to 'localhost'.
+          // We rewrite localhost to the server's actual LAN IP so Docker can resolve and download from it.
+          if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+            dmsHostUrl = `http://${info.localIp}:${info.port}`;
+            console.log(`[ONLYOFFICE Integration] Auto-detected localhost access. Rewriting host URL to LAN IP: ${dmsHostUrl}`);
+          }
+          
+          loadOnlyOfficeScript(dmsHostUrl);
+        })
+        .catch(err => {
+          console.error('Failed to fetch server network info, falling back to window.location.origin', err);
+          loadOnlyOfficeScript(window.location.origin);
+        });
+    }
+
+    function loadOnlyOfficeScript(dmsHostUrl) {
+      const scriptUrl = `${ONLYOFFICE_SERVER}/web-apps/apps/api/documents/api.js`;
+      
+      const script = document.createElement('script');
+      script.src = scriptUrl;
+      
+      script.onload = () => {
+        const placeholder = document.getElementById('placeholder');
+        if (placeholder) placeholder.remove();
+        
+        const editorContainer = document.getElementById('editor-container');
+        editorContainer.innerHTML = '<div id="iframeEditor" style="height: 100%; width: 100%;"></div>';
+        
+        try {
+          new DocsAPI.DocEditor("iframeEditor", {
+            "document": {
+              "fileType": "docx",
+              "key": `doc-key-${docId}-${Date.now()}`,
+              "title": docName,
+              "url": `${dmsHostUrl}/api/documents/${docId}/download`
+            },
+            "documentType": "word",
+            "editorConfig": {
+              "callbackUrl": `${dmsHostUrl}/api/onlyoffice/callback?id=${docId}`,
+              "lang": "vi",
+              "mode": "edit",
+              "user": {
+                "id": "admin-1",
+                "name": "Administrator (DMS)"
+              },
+              "customization": {
+                "forcesave": true,
+                "chat": false,
+                "commentAuthorOnly": false,
+                "feedback": false,
+                "help": false
+              }
+            },
+            "height": "100%",
+            "width": "100%"
+          });
+        } catch (e) {
+          showError(`Không thể kết nối máy chủ ONLYOFFICE tại ${ONLYOFFICE_SERVER}. Hãy khởi động container Docker của ONLYOFFICE.`);
+        }
+      };
+      
+      script.onerror = () => {
+        showError(`Không kết nối được dịch vụ ONLYOFFICE Document Server.<br/><br/><small style="color:#a19f9d">Chi tiết cấu hình chạy Docker và setup hãy đọc kỹ file README.md trong mã nguồn.</small>`);
+      };
+      
+      document.body.appendChild(script);
+    }
+
+    function showError(msg) {
+      const placeholder = document.getElementById('placeholder');
+      if (placeholder) {
+        placeholder.innerHTML = `
+          <svg viewBox="0 0 24 24" width="48" height="48" stroke="#ff6f3c" stroke-width="2" fill="none" style="margin-bottom: 16px;">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+          <h3>Chưa khởi chạy ONLYOFFICE Document Server</h3>
+          <p style="color: #605e5c; max-width: 500px; margin-top: 8px; line-height: 1.5; font-size:14px;">${msg}</p>
+        `;
+      }
+    }
+  </script>
+</body>
+</html>

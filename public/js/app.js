@@ -156,6 +156,9 @@ document.addEventListener('DOMContentLoaded', () => {
             <button class="btn btn-primary" onclick="editDocOnlyOffice(${doc.id})" style="background-color: #ff6f3c; border-color: #ff6f3c; color: white;" title="Sửa bằng ONLYOFFICE Docs API (Chạy nội bộ/LAN)">
               ONLYOFFICE
             </button>
+            <button class="btn btn-primary" onclick="editDocGoogle(${doc.id})" style="background-color: #0f9d58; border-color: #0f9d58; color: white;" title="Sửa bằng Google Docs (Đồng bộ Drive trực tuyến)">
+              Google Docs
+            </button>
             <button class="btn btn-secondary" onclick="downloadDoc(${doc.id}, '${escapeHTML(doc.name)}')">
               <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.5" fill="none">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -264,6 +267,10 @@ function editDocRealWopi(id) {
 
 function editDocOnlyOffice(id) {
   window.location.href = `/onlyoffice-editor.html?id=${id}`;
+}
+
+function editDocGoogle(id) {
+  window.location.href = `/google-docs-editor.html?id=${id}`;
 }
 
 function downloadDoc(id, name) {

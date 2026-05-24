@@ -43,6 +43,41 @@ Dành cho việc tự lưu trữ máy chủ soạn thảo riêng chạy độc l
   2. Đợi khoảng 30 giây và kiểm tra xem máy chủ Document Server đã sẵn sàng chưa bằng cách truy cập: [http://localhost:8080](http://localhost:8080).
   3. Mở Dashboard [http://localhost:3000](http://localhost:3000), click nút **ONLYOFFICE** (màu cam) để bắt đầu biên tập tài liệu và lưu trực tiếp về máy chủ DMS.
 
+### 3. Hướng dẫn chạy Demo 3: Google Docs (Google Drive API)
+Dành cho các doanh nghiệp sử dụng hệ sinh thái đám mây Google Workspace để soạn thảo trực tuyến.
+
+- **Các bước lấy API (OAuth Credentials) trên Google Cloud Console**:
+  1. **Tạo Dự án (Project)**:
+     - Truy cập **[Google Cloud Console](https://console.cloud.google.com/)** và đăng nhập.
+     - Nhấp chọn danh sách dự án ở góc trên bên trái -> Chọn **New Project (Dự án mới)** -> Đặt tên dự án (ví dụ: `DMS Document Web`) và chọn **Create (Tạo)**.
+     - Đợi dự án khởi tạo xong, nhấp **Select Project (Chọn dự án)**.
+  2. **Bật Google Drive API**:
+     - Tìm kiếm từ khóa **"Google Drive API"** trên thanh tìm kiếm trên cùng.
+     - Nhấp chọn **Google Drive API** và nhấp nút **Enable (Bật)**.
+  3. **Cấu hình OAuth Consent Screen**:
+     - Vào trực tiếp đường dẫn: **[OAuth Consent Screen Configuration](https://console.cloud.google.com/apis/credentials/consent)** (Hoặc chọn **APIs & Services** > **OAuth consent screen** từ menu bên trái).
+     - Chọn **External** (nếu dùng tài khoản cá nhân `@gmail.com`) hoặc **Internal** (nếu dùng tài khoản doanh nghiệp Google Workspace) -> Nhấp **Create**.
+     - Điền các thông tin bắt buộc: **App name** (tên ứng dụng), **User support email** (email của bạn), và **Developer contact information** (email liên hệ nhà phát triển).
+     - Nhấp **Save and Continue** qua mục Scopes.
+     - *Lưu ý quan trọng*: Nếu chọn loại *External*, tại tab **Test Users**, bạn **bắt buộc** phải nhấp **+ Add Users** và nhập địa chỉ email Google mà bạn dùng để chạy thử nghiệm vào, nếu không sẽ bị lỗi từ chối truy cập khi đăng nhập.
+     - Nhấp **Save and Continue** và hoàn thành.
+  4. **Tạo OAuth Client Credentials**:
+     - Truy cập đường dẫn: **[Credentials Manager](https://console.cloud.google.com/apis/credentials)** (Hoặc chọn tab **Credentials** từ menu bên trái).
+     - Nhấp **+ Create Credentials** > Chọn **OAuth client ID**.
+     - Chọn **Application type** là **Web application**.
+     - Đặt tên Client (ví dụ: `DMS Web Client`).
+     - Cuộn xuống phần **Authorized redirect URIs (URI chuyển hướng được ủy quyền)** -> Nhấp **+ Add URI** -> Điền chính xác địa chỉ callback của server DMS:
+       `http://localhost:3000/api/google/callback`
+       *(Nếu bạn đang chạy DMS qua một tên miền/đường hầm công khai HTTPS như ngrok, hãy thêm một dòng URI nữa trỏ về địa chỉ đó, ví dụ: `https://xxxx.lhr.life/api/google/callback`)*.
+     - Nhấp **Create (Tạo)**.
+     - Copy hai chuỗi ký tự **Client ID** và **Client Secret** vừa được tạo.
+
+- **Cách chạy**:
+  1. Mở Dashboard [http://localhost:3000](http://localhost:3000), click nút **Google Docs** (màu xanh lá) tại dòng tài liệu muốn sửa.
+  2. Nhập các thông tin `OAuth Client ID` và `OAuth Client Secret` vừa lấy được ở trên vào form cấu hình.
+  3. Click **Lưu và Tiếp tục**, sau đó click **Kết nối tài khoản Google** để tiến hành đăng nhập và cấp quyền thông qua Popup.
+  4. Sau khi kết nối thành công, nhấn **Đẩy tài liệu lên Google Drive** để tạo tệp tạm, chỉnh sửa trực tiếp trên Google Docs ở tab mới, sau đó quay lại trang DMS bấm **Đồng bộ thay đổi về Server DMS** để cập nhật dữ liệu. Khi xong việc, bấm **Hoàn tất & Dọn dẹp** để giải phóng file tạm trên Drive.
+
 ---
 
 ## 🛠 Đặc tả các Phương án biên tập Word
@@ -150,11 +185,69 @@ sequenceDiagram
     "url": "http://onlyoffice-server/cache/files/edited_file.docx",
     "users": ["admin-1"]
   }
-  ```
-- **Các giá trị status quan trọng**:
+  - **Các giá trị status quan trọng**:
   - `status: 1`: Đang chỉnh sửa (Server phản hồi `{ error: 0 }`).
   - `status: 2`: Tài liệu sẵn sàng lưu. Server cần tải tệp từ trường `url` và ghi đè vào tệp `.docx` vật lý trên ổ cứng.
   - `status: 4`: Đóng trình chỉnh sửa mà không có thay đổi nào.
+
+---
+
+### 3. Phương án 3: Tích hợp Google Docs (Google Drive API Cloud Sync)
+Hệ thống sử dụng luồng đám mây kết hợp (Hybrid Cloud). Tệp tin gốc vẫn lưu trữ vật lý trên server DMS, và được tải lên Google Drive dưới dạng Google Doc tạm thời phục vụ chỉnh sửa. Sau khi hoàn tất, DMS thực hiện xuất (export) tệp ngược về server DMS dưới dạng `.docx` nhị phân và xóa tệp tạm trên Drive.
+
+#### Sơ đồ Luồng dữ liệu của Google Docs:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as Người dùng
+    participant Editor as Google Docs Dashboard
+    participant API as Google Drive API (Cloud)
+    participant Server as DMS Server (Node.js)
+    participant DB as SQLite (dms.db)
+
+    User->>Editor: Nhấp nút "Google Docs"
+    Note over Editor, Server: Khởi tạo/Ủy quyền OAuth 2.0 (Nếu chưa thực hiện)
+    
+    rect rgb(66, 133, 244, 0.1)
+        Note over Editor, API: Đẩy tệp lên Drive để chỉnh sửa
+        Editor->>Server: POST /api/google/sync-to-drive/:id
+        Server->>DB: Truy vấn google_file_id đã lưu
+        DB-->>Server: Trả về kết quả (rỗng)
+        Server->>Server: Đọc file vật lý documents/:id.docx
+        Server->>API: POST /upload/drive/v3/files?uploadType=multipart<br/>(Convert to Google Doc format)
+        API-->>Server: Trả về google_file_id & webViewLink
+        Server->>DB: INSERT INTO google_documents (document_id, google_file_id)
+        Server-->>Editor: Trả về edit_url (webViewLink)
+    end
+
+    User->>API: Mở tab mới: Chỉnh sửa trực tiếp trên Google Docs
+    User->>Editor: Nhấp nút "Đồng bộ về Server DMS"
+    
+    rect rgb(15, 157, 88, 0.1)
+        Note over Editor, Server: Đồng bộ dữ liệu mới về Server
+        Editor->>Server: POST /api/google/sync-from-drive/:id
+        Server->>API: GET /drive/v3/files/:googleFileId/export?mimeType=docx
+        API-->>Server: Trả về file .docx nhị phân mới nhất
+        Server->>Server: Ghi đè tệp tin vật lý documents/:id.docx
+        Server->>DB: UPDATE size_kb = ?, updated_at = ...
+        Server-->>Editor: Trả về kết quả (Cập nhật thành công)
+    end
+
+    User->>Editor: Nhấp nút "Hoàn tất & Dọn dẹp"
+    Editor->>Server: POST /api/google/cleanup/:id
+    Server->>API: DELETE /drive/v3/files/:googleFileId
+    API-->>Server: Xác nhận đã xóa tệp
+    Server->>DB: DELETE FROM google_documents WHERE document_id = :id
+    Server-->>Editor: Trả về Dashboard (Hoàn thành dọn dẹp)
+```
+
+#### Đặc tả API Google Integration:
+- **Lưu cấu hình credentials (`POST /api/google/config`)**: Lưu client_id và client_secret tạm thời của hệ thống.
+- **Ủy quyền OAuth (`GET /api/google/auth-url`)**: Trả về URL đăng nhập Google.
+- **Tải tệp lên Google Docs (`POST /api/google/sync-to-drive/:id`)**: Đọc tệp `.docx` từ máy chủ, gửi yêu cầu dạng multipart/related sang Drive API để lưu trữ và tự động chuyển đổi định dạng sang Google Docs.
+- **Xuất tệp về server (`POST /api/google/sync-from-drive/:id`)**: Gọi API Drive `export` để tải xuống phiên bản `.docx` hiện tại và cập nhật vào ổ đĩa.
+- **Xóa tệp tạm (`POST /api/google/cleanup/:id`)**: Xóa tệp khỏi Google Drive sau khi chỉnh sửa xong để giải phóng không gian lưu trữ và đảm bảo bảo mật.
 
 ---
 
@@ -168,6 +261,12 @@ CREATE TABLE IF NOT EXISTS documents (
   name TEXT NOT NULL,
   size_kb REAL,               -- Kích thước tệp (KB)
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS google_documents (
+  document_id INTEGER PRIMARY KEY,
+  google_file_id TEXT NOT NULL,
+  FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
 );
 ```
 

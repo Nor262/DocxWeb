@@ -78,6 +78,15 @@ function createTableAndSeed() {
       return;
     }
     
+    // Create google_documents mapping table
+    db.run(`
+      CREATE TABLE IF NOT EXISTS google_documents (
+        document_id INTEGER PRIMARY KEY,
+        google_file_id TEXT NOT NULL,
+        FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+      )
+    `);
+
     // Check if table is empty
     db.get('SELECT COUNT(*) as count FROM documents', [], (err, row) => {
       if (!err && row && row.count === 0) {
@@ -574,6 +583,384 @@ app.post('/api/onlyoffice/callback', (req, res) => {
   } else {
     // Other statuses (e.g. 1: user starts editing, 4: closed with no changes, etc.)
     res.json({ error: 0 });
+  }
+});
+
+// --- GOOGLE DOCS INTEGRATION ---
+
+let googleCredentials = {
+  client_id: '',
+  client_secret: '',
+  access_token: '',
+  refresh_token: '',
+  expiry_date: 0
+};
+
+// HTTP Request Helper using native https module
+function makeRequest(url, method, headers = {}, body = null, isBinary = false) {
+  return new Promise((resolve, reject) => {
+    const urlObj = new URL(url);
+    const options = {
+      method: method,
+      hostname: urlObj.hostname,
+      path: urlObj.pathname + urlObj.search,
+      headers: headers
+    };
+
+    const req = https.request(options, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const buffer = Buffer.concat(chunks);
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          if (isBinary) {
+            resolve(buffer);
+          } else {
+            try {
+              resolve(JSON.parse(buffer.toString('utf8')));
+            } catch (e) {
+              resolve(buffer.toString('utf8'));
+            }
+          }
+        } else {
+          try {
+            const errJson = JSON.parse(buffer.toString('utf8'));
+            reject(new Error(errJson.error_description || errJson.error?.message || `HTTP Error ${res.statusCode}`));
+          } catch (e) {
+            reject(new Error(`HTTP Error ${res.statusCode}: ${buffer.toString('utf8')}`));
+          }
+        }
+      });
+    });
+
+    req.on('error', (err) => reject(err));
+
+    if (body) {
+      if (typeof body === 'string') {
+        req.write(body);
+      } else if (Buffer.isBuffer(body)) {
+        req.write(body);
+      } else {
+        req.write(JSON.stringify(body));
+      }
+    }
+    req.end();
+  });
+}
+
+function fetchPost(url, data, headers = {}) {
+  const mergedHeaders = {
+    'Content-Type': 'application/json',
+    ...headers
+  };
+  return makeRequest(url, 'POST', mergedHeaders, data);
+}
+
+async function getValidAccessToken() {
+  if (!googleCredentials.access_token) {
+    throw new Error('Chưa kết nối tài khoản Google.');
+  }
+
+  if (Date.now() > (googleCredentials.expiry_date - 60000)) {
+    if (!googleCredentials.refresh_token) {
+      throw new Error('Hết hạn truy cập và không có mã làm mới (refresh token). Hãy kết nối lại.');
+    }
+
+    console.log('[Google Integration] Access token expired, refreshing...');
+    try {
+      const tokenResponse = await fetchPost('https://oauth2.googleapis.com/token', {
+        client_id: googleCredentials.client_id,
+        client_secret: googleCredentials.client_secret,
+        refresh_token: googleCredentials.refresh_token,
+        grant_type: 'refresh_token'
+      });
+
+      if (tokenResponse.error) {
+        throw new Error(tokenResponse.error_description || tokenResponse.error);
+      }
+
+      googleCredentials.access_token = tokenResponse.access_token;
+      googleCredentials.expiry_date = Date.now() + (tokenResponse.expires_in * 1000);
+      console.log('[Google Integration] Access token successfully refreshed.');
+    } catch (refreshErr) {
+      console.error('[Google Integration] Failed to refresh token:', refreshErr);
+      throw refreshErr;
+    }
+  }
+
+  return googleCredentials.access_token;
+}
+
+// 1. Save Google API credentials
+app.post('/api/google/config', (req, res) => {
+  const { client_id, client_secret } = req.body;
+  if (!client_id || !client_secret) {
+    return res.status(400).json({ error: 'Thiếu client_id hoặc client_secret' });
+  }
+  googleCredentials.client_id = client_id;
+  googleCredentials.client_secret = client_secret;
+  res.json({ success: true });
+});
+
+// 2. Get current configuration status
+app.get('/api/google/status', (req, res) => {
+  res.json({
+    configured: !!(googleCredentials.client_id && googleCredentials.client_secret),
+    authenticated: !!googleCredentials.access_token,
+    client_id: googleCredentials.client_id
+  });
+});
+
+// 3. Clear authorization (Logout)
+app.post('/api/google/logout', (req, res) => {
+  googleCredentials.access_token = '';
+  googleCredentials.refresh_token = '';
+  googleCredentials.expiry_date = 0;
+  res.json({ success: true });
+});
+
+// 4. Generate Google OAuth authentication URL
+app.get('/api/google/auth-url', (req, res) => {
+  if (!googleCredentials.client_id) {
+    return res.status(400).json({ error: 'Chưa cấu hình Google Client ID.' });
+  }
+  
+  const host = req.get('host');
+  const protocol = req.headers['x-forwarded-proto'] || req.protocol;
+  const redirectUri = `${protocol}://${host}/api/google/callback`;
+  
+  const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?` + 
+    `client_id=${encodeURIComponent(googleCredentials.client_id)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&response_type=code` +
+    `&scope=${encodeURIComponent('https://www.googleapis.com/auth/drive.file')}` +
+    `&access_type=offline` +
+    `&prompt=consent`;
+    
+  res.json({ authUrl });
+});
+
+// 5. OAuth callback handler
+app.get('/api/google/callback', async (req, res) => {
+  const { code } = req.query;
+  if (!code) {
+    return res.status(400).send('Thiếu authorization code');
+  }
+
+  const host = req.get('host');
+  const protocol = req.headers['x-forwarded-proto'] || req.protocol;
+  const redirectUri = `${protocol}://${host}/api/google/callback`;
+
+  try {
+    const tokenResponse = await fetchPost('https://oauth2.googleapis.com/token', {
+      code,
+      client_id: googleCredentials.client_id,
+      client_secret: googleCredentials.client_secret,
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code'
+    });
+
+    if (tokenResponse.error) {
+      throw new Error(tokenResponse.error_description || tokenResponse.error);
+    }
+
+    googleCredentials.access_token = tokenResponse.access_token;
+    if (tokenResponse.refresh_token) {
+      googleCredentials.refresh_token = tokenResponse.refresh_token;
+    }
+    googleCredentials.expiry_date = Date.now() + (tokenResponse.expires_in * 1000);
+
+    res.send(`
+      <script>
+        window.opener && window.opener.postMessage('google-auth-success', '*');
+        window.close();
+      </script>
+      <h2 style="font-family: sans-serif; text-align: center; color: #107c41; margin-top: 100px;">Đăng nhập Google thành công! Cửa sổ này đang đóng...</h2>
+    `);
+  } catch (err) {
+    console.error('Error exchanging code for tokens:', err);
+    res.status(500).send(`Xác thực thất bại: ${err.message}`);
+  }
+});
+
+// 6. Upload local DOCX to Google Drive and convert to Google Doc
+app.post('/api/google/sync-to-drive/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const accessToken = await getValidAccessToken();
+
+    db.get('SELECT google_file_id FROM google_documents WHERE document_id = ?', [id], async (err, row) => {
+      if (err) return res.status(500).json({ error: err.message });
+
+      const docxPath = path.join(DOCUMENTS_DIR, `${id}.docx`);
+      if (!fs.existsSync(docxPath)) {
+        return res.status(404).json({ error: 'Không tìm thấy tệp gốc trên server' });
+      }
+
+      if (row) {
+        const fileId = row.google_file_id;
+        return res.json({
+          google_file_id: fileId,
+          edit_url: `https://docs.google.com/document/d/${fileId}/edit`
+        });
+      }
+
+      const docxBuffer = fs.readFileSync(docxPath);
+      if (docxBuffer.length < 500) {
+        return res.status(400).json({ error: 'Tệp tin .docx không hợp lệ hoặc đã bị lỗi (kích thước quá nhỏ, chỉ ' + docxBuffer.length + ' bytes). Vui lòng kiểm tra lại tệp tin hoặc tải lên một tệp tin .docx thực tế.' });
+      }
+
+      db.get('SELECT name FROM documents WHERE id = ?', [id], async (dbErr, docRow) => {
+        if (dbErr || !docRow) {
+          return res.status(404).json({ error: 'Không tìm thấy siêu dữ liệu tài liệu' });
+        }
+
+        const fileName = docRow.name.replace('.docx', '');
+
+        try {
+          const boundary = '-------314159265358979323846';
+          const delimiter = `\r\n--${boundary}\r\n`;
+          const closeDelimiter = `\r\n--${boundary}--\r\n`;
+
+          const metadata = {
+            name: `DMS_${id}_${fileName}`,
+            mimeType: 'application/vnd.google-apps.document'
+          };
+
+          const multipartRequestBody = Buffer.concat([
+            Buffer.from(delimiter + 'Content-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(metadata) + '\r\n'),
+            Buffer.from(delimiter + 'Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n'),
+            docxBuffer,
+            Buffer.from(closeDelimiter)
+          ]);
+
+          const uploadUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+          const uploadResult = await makeRequest(uploadUrl, 'POST', {
+            'Authorization': `Bearer ${accessToken}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+            'Content-Length': multipartRequestBody.length
+          }, multipartRequestBody);
+
+          const googleFileId = uploadResult.id;
+
+          db.run(
+            'INSERT OR REPLACE INTO google_documents (document_id, google_file_id) VALUES (?, ?)',
+            [id, googleFileId],
+            (insertErr) => {
+              if (insertErr) {
+                console.error('[Google Sync] DB insert error:', insertErr);
+              }
+              res.json({
+                google_file_id: googleFileId,
+                edit_url: `https://docs.google.com/document/d/${googleFileId}/edit`
+              });
+            }
+          );
+        } catch (uploadErr) {
+          console.error('[Google Sync] Upload error:', uploadErr);
+          let userFriendlyMsg = uploadErr.message;
+          if (uploadErr.message.includes('Conversion of the uploaded content to the requested output type is not supported')) {
+            userFriendlyMsg = 'Google Drive không thể chuyển đổi tệp tin này sang Google Docs. Nguyên nhân phổ biến: tệp tin .docx bị lỗi cấu trúc, trống hoặc được tạo thủ công bằng cách đổi tên đuôi file khác sang .docx. Vui lòng thử lại với một tệp tin .docx hợp lệ.';
+          }
+          res.status(500).json({ error: userFriendlyMsg });
+        }
+      });
+    });
+  } catch (authErr) {
+    res.status(401).json({ error: authErr.message });
+  }
+});
+
+// 7. Sync Google Doc content back to server as DOCX
+app.post('/api/google/sync-from-drive/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const accessToken = await getValidAccessToken();
+
+    db.get('SELECT google_file_id FROM google_documents WHERE document_id = ?', [id], async (err, row) => {
+      if (err) return res.status(500).json({ error: err.message });
+      if (!row) {
+        return res.status(404).json({ error: 'Tài liệu chưa được đẩy lên Google Drive' });
+      }
+
+      const fileId = row.google_file_id;
+      const exportUrl = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document`;
+
+      try {
+        console.log(`[Google Sync] Exporting file ID ${fileId} from Drive as DOCX...`);
+        const docxBuffer = await makeRequest(exportUrl, 'GET', {
+          'Authorization': `Bearer ${accessToken}`
+        }, null, true);
+
+        const docxPath = path.join(DOCUMENTS_DIR, `${id}.docx`);
+        fs.writeFileSync(docxPath, docxBuffer);
+
+        const sizeKb = (docxBuffer.length / 1024).toFixed(2);
+
+        db.run(
+          `UPDATE documents 
+           SET size_kb = ?, updated_at = CURRENT_TIMESTAMP 
+           WHERE id = ?`,
+          [sizeKb, id],
+          (dbErr) => {
+            if (dbErr) {
+              console.error('[Google Sync] DB Update Error:', dbErr);
+              return res.status(500).json({ error: 'Failed to update metadata' });
+            }
+            console.log(`[Google Sync] File ID ${id} successfully synced from Google Docs. Size: ${sizeKb} KB`);
+            res.json({
+              success: true,
+              size_kb: sizeKb,
+              updated_at: new Date().toISOString()
+            });
+          }
+        );
+      } catch (exportErr) {
+        console.error('[Google Sync] Export error:', exportErr);
+        res.status(500).json({ error: exportErr.message });
+      }
+    });
+  } catch (authErr) {
+    res.status(401).json({ error: authErr.message });
+  }
+});
+
+// 8. Delete Google Drive file and clean up mapping record
+app.post('/api/google/cleanup/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const accessToken = await getValidAccessToken();
+
+    db.get('SELECT google_file_id FROM google_documents WHERE document_id = ?', [id], async (err, row) => {
+      if (err) return res.status(500).json({ error: err.message });
+      if (!row) {
+        return res.json({ success: true, message: 'Không có file cần dọn dẹp' });
+      }
+
+      const fileId = row.google_file_id;
+      const deleteUrl = `https://www.googleapis.com/drive/v3/files/${fileId}`;
+
+      try {
+        console.log(`[Google Cleanup] Deleting file ID ${fileId} from Drive...`);
+        await makeRequest(deleteUrl, 'DELETE', {
+          'Authorization': `Bearer ${accessToken}`
+        });
+
+        db.run('DELETE FROM google_documents WHERE document_id = ?', [id], (dbErr) => {
+          res.json({ success: true, message: 'Google Drive temporary file cleaned up successfully' });
+        });
+      } catch (deleteErr) {
+        console.warn('[Google Cleanup] Delete error or file not found on Drive:', deleteErr.message);
+        db.run('DELETE FROM google_documents WHERE document_id = ?', [id], () => {
+          res.json({ success: true, message: 'Google Drive record cleared' });
+        });
+      }
+    });
+  } catch (authErr) {
+    res.status(401).json({ error: authErr.message });
   }
 });
 

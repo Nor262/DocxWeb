@@ -53,9 +53,18 @@ function initializeDatabase() {
           createTableAndSeed();
         });
       } else {
-        console.log('Database already migrated to file-based storage.');
-        // Ensure table is created if empty
-        createTableAndSeed();
+        console.log('Database already migrated to file-based storage. Running incremental migrations...');
+        // Check if creator_email column exists, if not add it
+        const hasCreatorEmail = columns.some(col => col.name === 'creator_email');
+        if (!hasCreatorEmail) {
+          console.log('[Migration] Adding creator_email column to documents table...');
+          db.run("ALTER TABLE documents ADD COLUMN creator_email TEXT DEFAULT ''", (alterErr) => {
+            if (alterErr) console.error('[Migration] Failed to add creator_email column:', alterErr);
+            createTableAndSeed();
+          });
+        } else {
+          createTableAndSeed();
+        }
       }
     } else {
       createTableAndSeed();
@@ -70,6 +79,7 @@ function createTableAndSeed() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       size_kb REAL,
+      creator_email TEXT DEFAULT '',
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `, (err) => {
@@ -83,6 +93,16 @@ function createTableAndSeed() {
       CREATE TABLE IF NOT EXISTS google_documents (
         document_id INTEGER PRIMARY KEY,
         google_file_id TEXT NOT NULL,
+        FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+      )
+    `);
+
+    // Create document_editors table
+    db.run(`
+      CREATE TABLE IF NOT EXISTS document_editors (
+        document_id INTEGER,
+        email TEXT,
+        PRIMARY KEY (document_id, email),
         FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
       )
     `);
@@ -101,72 +121,7 @@ function createTableAndSeed() {
 
 // Seed Initial Documents
 async function seedInitialDocuments() {
-  const initialDocs = [
-    {
-      name: 'Báo cáo doanh thu Q1 - Năm 2026.docx',
-      title: 'BÁO CÁO DOANH THU QUÝ 1 - NĂM 2026',
-      content: [
-        'Tài liệu này trình bày chi tiết kết quả kinh doanh và hoạt động tài chính trong Quý 1 năm 2026 của toàn công ty.',
-        'Hệ thống Quản lý Văn bản (DMS) tự động lưu trữ và đồng bộ hóa tài liệu này trực tiếp lên máy chủ dưới dạng file vật lý trong thư mục dự án.',
-        'Các thành viên trong phòng ban có thể cùng xem, quản lý trực tuyến. Quy trình bảo mật tối đa, hạn chế việc rò rỉ dữ liệu qua các kênh phân phối không chính thức.'
-      ],
-      color: '2b579a'
-    },
-    {
-      name: 'Hợp đồng lao động - Nguyễn Văn A.docx',
-      title: 'HỢP ĐỒNG LAO ĐỘNG VÔ THỜI HẠN',
-      content: [
-        'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n---o0o---',
-        'Hôm nay, ngày 22 tháng 05 năm 2026, tại văn phòng công ty, chúng tôi gồm các bên ký tên dưới đây chính thức giao kết hợp đồng lao động này.',
-        'Bên A (Người sử dụng lao động): Công ty Công nghệ Cao DMS Tech\nĐại diện bởi: Giám đốc Điều hành\n\nBên B (Người lao động): Ông Nguyễn Văn A\nChức danh chuyên môn: Kỹ sư Phần mềm',
-        'Công việc thực hiện: Nghiên cứu, phát triển hệ thống và phối hợp triển khai giải pháp kỹ thuật theo sự phân công của Ban Giám đốc.'
-      ],
-      color: '0078d4'
-    },
-    {
-      name: 'Quyết định bổ nhiệm cán bộ nhân sự.docx',
-      title: 'QUYẾT ĐỊNH BỔ NHIỆM CÁN BỘ',
-      content: [
-        'CÔNG TY CÔNG NGHỆ CAO DMS TECH\n---\nSố: 105/QĐ-DMSTECH',
-        'Căn cứ Điều lệ hoạt động của Công ty DMS Tech.\nCăn cứ nhu cầu nhân sự của dự án và năng lực chuyên môn của cán bộ.',
-        'QUYẾT ĐỊNH:\nĐiều 1: Bổ nhiệm ông Trần Văn B giữ chức vụ Trưởng phòng Công nghệ thông tin kể từ ngày ký quyết định này.',
-        'Điều 2: Ông Trần Văn B hưởng lương, phụ cấp chức vụ và các quyền lợi liên quan theo quy chế của Công ty.'
-      ],
-      color: 'b71c1c'
-    }
-  ];
-
-  for (const docInfo of initialDocs) {
-    try {
-      // Generate DOCX binary buffer
-      const docxBuffer = await generateDocxBuffer(docInfo.title, docInfo.content, docInfo.color);
-      const sizeKb = (docxBuffer.length / 1024).toFixed(2);
-
-      // Insert metadata to SQLite
-      db.run(
-        'INSERT INTO documents (name, size_kb) VALUES (?, ?)',
-        [docInfo.name, sizeKb],
-        function(err) {
-          if (err) {
-            console.error(`Error seeding metadata for ${docInfo.name}:`, err.message);
-            return;
-          }
-          
-          const docId = this.lastID;
-          const docxPath = path.join(DOCUMENTS_DIR, `${docId}.docx`);
-          
-          try {
-            fs.writeFileSync(docxPath, docxBuffer);
-            console.log(`Successfully seeded physical document ID ${docId}: ${docInfo.name} (${sizeKb} KB)`);
-          } catch (writeErr) {
-            console.error(`Failed to write physical files for ID ${docId}:`, writeErr);
-          }
-        }
-      );
-    } catch (err) {
-      console.error(`Failed to seed ${docInfo.name}:`, err);
-    }
-  }
+  console.log('Seeding initial documents is disabled. All new documents must be created through the authenticated Google Drive storage.');
 }
 
 // Generate valid DOCX buffer using npm docx
@@ -588,6 +543,8 @@ app.post('/api/onlyoffice/callback', (req, res) => {
 
 // --- GOOGLE DOCS INTEGRATION ---
 
+const CREDENTIALS_PATH = path.join(__dirname, 'google-oauth-credentials.json');
+
 let googleCredentials = {
   client_id: '',
   client_secret: '',
@@ -595,6 +552,25 @@ let googleCredentials = {
   refresh_token: '',
   expiry_date: 0
 };
+
+// Load saved Google OAuth credentials & tokens on startup
+if (fs.existsSync(CREDENTIALS_PATH)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
+    googleCredentials = { ...googleCredentials, ...saved };
+    console.log('[Google Integration] Loaded saved Google OAuth credentials & tokens.');
+  } catch (err) {
+    console.error('[Google Integration] Failed to load saved credentials:', err);
+  }
+}
+
+function saveCredentialsToFile() {
+  try {
+    fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(googleCredentials, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[Google Integration] Failed to save credentials to file:', err);
+  }
+}
 
 // HTTP Request Helper using native https module
 function makeRequest(url, method, headers = {}, body = null, isBinary = false) {
@@ -681,6 +657,7 @@ async function getValidAccessToken() {
 
       googleCredentials.access_token = tokenResponse.access_token;
       googleCredentials.expiry_date = Date.now() + (tokenResponse.expires_in * 1000);
+      saveCredentialsToFile();
       console.log('[Google Integration] Access token successfully refreshed.');
     } catch (refreshErr) {
       console.error('[Google Integration] Failed to refresh token:', refreshErr);
@@ -699,6 +676,7 @@ app.post('/api/google/config', (req, res) => {
   }
   googleCredentials.client_id = client_id;
   googleCredentials.client_secret = client_secret;
+  saveCredentialsToFile();
   res.json({ success: true });
 });
 
@@ -716,6 +694,7 @@ app.post('/api/google/logout', (req, res) => {
   googleCredentials.access_token = '';
   googleCredentials.refresh_token = '';
   googleCredentials.expiry_date = 0;
+  saveCredentialsToFile();
   res.json({ success: true });
 });
 
@@ -769,6 +748,7 @@ app.get('/api/google/callback', async (req, res) => {
       googleCredentials.refresh_token = tokenResponse.refresh_token;
     }
     googleCredentials.expiry_date = Date.now() + (tokenResponse.expires_in * 1000);
+    saveCredentialsToFile();
 
     res.send(`
       <script>

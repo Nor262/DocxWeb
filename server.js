@@ -4,6 +4,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { Document, Packer, Paragraph, TextRun, AlignmentType } = require('docx');
+const cookieParser = require('cookie-parser');
 
 const app = express();
 const PORT = 3000;
@@ -11,6 +12,21 @@ const PORT = 3000;
 // Middleware
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(cookieParser('dms-session-secret-key-12345'));
+
+function requireAuth(req, res, next) {
+  const userCookie = req.signedCookies.user;
+  if (!userCookie) {
+    return res.status(401).json({ error: 'Unauthorized: Google login required.' });
+  }
+  try {
+    req.session = { user: JSON.parse(userCookie) };
+    next();
+  } catch (err) {
+    return res.status(401).json({ error: 'Unauthorized: Invalid session.' });
+  }
+}
+
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Configure Multer for in-memory file uploads
@@ -180,8 +196,58 @@ async function generateDocxBuffer(title, paragraphs, colorHex) {
 
 // --- API ROUTES ---
 
+// Authentication APIs
+app.post('/api/auth/google', async (req, res) => {
+  const { id_token } = req.body;
+  if (!id_token) {
+    return res.status(400).json({ error: 'Missing ID Token' });
+  }
+
+  try {
+    const tokenInfoUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(id_token)}`;
+    const tokenInfo = await makeRequest(tokenInfoUrl, 'GET');
+    
+    if (!tokenInfo || tokenInfo.error || !tokenInfo.email) {
+      return res.status(401).json({ error: tokenInfo?.error_description || 'Invalid ID token' });
+    }
+
+    const email = tokenInfo.email;
+    const name = tokenInfo.name || email.split('@')[0];
+    const user = { email, name };
+
+    res.cookie('user', JSON.stringify(user), {
+      signed: true,
+      httpOnly: true,
+      maxAge: 24 * 60 * 60 * 1000 // 24 hours
+    });
+
+    res.json({ success: true, user });
+  } catch (err) {
+    console.error('Google Auth verification error:', err);
+    res.status(500).json({ error: 'Internal verification failed' });
+  }
+});
+
+app.get('/api/auth/session', (req, res) => {
+  const userCookie = req.signedCookies.user;
+  if (!userCookie) {
+    return res.status(401).json({ error: 'Not logged in' });
+  }
+  try {
+    const user = JSON.parse(userCookie);
+    res.json(user);
+  } catch (err) {
+    res.status(401).json({ error: 'Invalid session' });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  res.clearCookie('user');
+  res.json({ success: true });
+});
+
 // 1. Get list of all documents
-app.get('/api/documents', (req, res) => {
+app.get('/api/documents', requireAuth, (req, res) => {
   db.all('SELECT id, name, size_kb, updated_at FROM documents ORDER BY updated_at DESC', [], (err, rows) => {
     if (err) {
       return res.status(500).json({ error: err.message });
@@ -191,7 +257,7 @@ app.get('/api/documents', (req, res) => {
 });
 
 // 2. Get a single document details (metadata only)
-app.get('/api/documents/:id', (req, res) => {
+app.get('/api/documents/:id', requireAuth, (req, res) => {
   const { id } = req.params;
   db.get('SELECT id, name, size_kb, updated_at FROM documents WHERE id = ?', [id], (err, row) => {
     if (err) {
@@ -211,7 +277,7 @@ app.get('/api/documents/:id', (req, res) => {
 });
 
 // 3. Download DOCX file from physical storage
-app.get('/api/documents/:id/download', (req, res) => {
+app.get('/api/documents/:id/download', requireAuth, (req, res) => {
   const { id } = req.params;
   db.get('SELECT name FROM documents WHERE id = ?', [id], (err, row) => {
     if (err) {
@@ -250,7 +316,7 @@ app.get('/api/server-info', (req, res) => {
 });
 
 // 4. Create a new document in the system
-app.post('/api/documents/create', async (req, res) => {
+app.post('/api/documents/create', requireAuth, async (req, res) => {
   let { name } = req.body;
   if (!name) {
     name = 'Tài liệu mới.docx';
@@ -303,7 +369,7 @@ app.post('/api/documents/create', async (req, res) => {
 });
 
 // 4.1 Upload a docx document
-app.post('/api/documents/upload', upload.single('file'), async (req, res) => {
+app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Không tìm thấy tệp tải lên' });
   }
@@ -346,7 +412,7 @@ app.post('/api/documents/upload', upload.single('file'), async (req, res) => {
 });
 
 // 5. Delete document from system
-app.delete('/api/documents/:id', (req, res) => {
+app.delete('/api/documents/:id', requireAuth, (req, res) => {
   const { id } = req.params;
   db.run('DELETE FROM documents WHERE id = ?', [id], function(err) {
     if (err) {

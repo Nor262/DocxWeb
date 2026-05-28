@@ -43,40 +43,58 @@ Dành cho việc tự lưu trữ máy chủ soạn thảo riêng chạy độc l
   2. Đợi khoảng 30 giây và kiểm tra xem máy chủ Document Server đã sẵn sàng chưa bằng cách truy cập: [http://localhost:8080](http://localhost:8080).
   3. Mở Dashboard [http://localhost:3000](http://localhost:3000), click nút **ONLYOFFICE** (màu cam) để bắt đầu biên tập tài liệu và lưu trực tiếp về máy chủ DMS.
 
-### 3. Hướng dẫn chạy Demo 3: Google Docs (Google Drive API)
-Dành cho các doanh nghiệp sử dụng hệ sinh thái đám mây Google Workspace để soạn thảo trực tuyến.
+### 3. Hướng dẫn chạy Demo 3: Google Docs (Google Drive API - OAuth 2.0)
+Tích hợp Google Docs cho phép chỉnh sửa tệp `.docx` trực tuyến bằng tài khoản Google cá nhân (`@gmail.com`) hoặc tài khoản Google Workspace (Doanh nghiệp/Trường học).
 
-- **Các bước lấy API (OAuth Credentials) trên Google Cloud Console**:
-  1. **Tạo Dự án (Project)**:
-     - Truy cập **[Google Cloud Console](https://console.cloud.google.com/)** và đăng nhập.
-     - Nhấp chọn danh sách dự án ở góc trên bên trái -> Chọn **New Project (Dự án mới)** -> Đặt tên dự án (ví dụ: `DMS Document Web`) và chọn **Create (Tạo)**.
-     - Đợi dự án khởi tạo xong, nhấp **Select Project (Chọn dự án)**.
-  2. **Bật Google Drive API**:
-     - Tìm kiếm từ khóa **"Google Drive API"** trên thanh tìm kiếm trên cùng.
-     - Nhấp chọn **Google Drive API** và nhấp nút **Enable (Bật)**.
-  3. **Cấu hình OAuth Consent Screen**:
-     - Vào trực tiếp đường dẫn: **[OAuth Consent Screen Configuration](https://console.cloud.google.com/apis/credentials/consent)** (Hoặc chọn **APIs & Services** > **OAuth consent screen** từ menu bên trái).
-     - Chọn **External** (nếu dùng tài khoản cá nhân `@gmail.com`) hoặc **Internal** (nếu dùng tài khoản doanh nghiệp Google Workspace) -> Nhấp **Create**.
-     - Điền các thông tin bắt buộc: **App name** (tên ứng dụng), **User support email** (email của bạn), và **Developer contact information** (email liên hệ nhà phát triển).
-     - Nhấp **Save and Continue** qua mục Scopes.
-     - *Lưu ý quan trọng*: Nếu chọn loại *External*, tại tab **Test Users**, bạn **bắt buộc** phải nhấp **+ Add Users** và nhập địa chỉ email Google mà bạn dùng để chạy thử nghiệm vào, nếu không sẽ bị lỗi từ chối truy cập khi đăng nhập.
-     - Nhấp **Save and Continue** và hoàn thành.
-  4. **Tạo OAuth Client Credentials**:
-     - Truy cập đường dẫn: **[Credentials Manager](https://console.cloud.google.com/apis/credentials)** (Hoặc chọn tab **Credentials** từ menu bên trái).
-     - Nhấp **+ Create Credentials** > Chọn **OAuth client ID**.
-     - Chọn **Application type** là **Web application**.
-     - Đặt tên Client (ví dụ: `DMS Web Client`).
-     - Cuộn xuống phần **Authorized redirect URIs (URI chuyển hướng được ủy quyền)** -> Nhấp **+ Add URI** -> Điền chính xác địa chỉ callback của server DMS:
+> [!NOTE]
+> Cấu hình Client ID và Client Secret sẽ được máy chủ tự động lưu vĩnh viễn vào tệp tin `google-oauth-credentials.json` ở thư mục gốc của dự án DMS. Do đó, bạn chỉ cần thực hiện cấu hình này duy nhất một lần đầu tiên.
+
+#### 🔑 Các bước lấy API (OAuth Credentials) trên Google Cloud Console:
+1. **Tạo Dự án (Project)**:
+   - Truy cập **[Google Cloud Console](https://console.cloud.google.com/)** và đăng nhập bằng tài khoản Google của bạn.
+   - Nhấp chọn danh sách dự án ở góc trên bên trái -> Chọn **New Project (Dự án mới)** -> Đặt tên dự án (ví dụ: `DMS Document Portal`) và chọn **Create (Tạo)**.
+   - Đợi dự án khởi tạo xong (10-15 giây), nhấp vào thông báo ở góc trên bên phải hoặc danh sách dự án để chọn dự án vừa tạo (**Select Project**).
+2. **Bật Google Drive API**:
+   - Tìm kiếm từ khóa **"Google Drive API"** trên thanh tìm kiếm trên cùng.
+   - Nhấp chọn **Google Drive API** từ danh sách kết quả và nhấp nút **Enable (Bật)**.
+3. **Cấu hình OAuth Consent Screen (Màn hình đồng ý)**:
+   - Vào trực tiếp đường dẫn: **[OAuth Consent Screen Configuration](https://console.cloud.google.com/apis/credentials/consent)** (Hoặc chọn **APIs & Services** > **OAuth consent screen** từ menu bên trái).
+   - Chọn **External** (nếu dùng tài khoản cá nhân `@gmail.com`) hoặc **Internal** (nếu dùng tài khoản doanh nghiệp Google Workspace) -> Nhấp **Create**.
+   - Điền các thông tin bắt buộc:
+     - **App name**: ví dụ `DMS Portal`
+     - **User support email**: Chọn địa chỉ email của bạn.
+     - **Developer contact information**: Nhập địa chỉ email của bạn.
+   - Nhấp **Save and Continue** (Lưu và Tiếp tục) để qua mục Scopes (không cần chọn scope thủ công vì Scope được yêu cầu động qua code ứng dụng).
+   - **BƯỚC QUAN TRỌNG NHẤT (Nếu dùng tài khoản cá nhân `@gmail.com`)**:
+     - Tại tab **Test Users**, bạn **bắt buộc** phải nhấp nút **+ Add Users** và điền chính xác địa chỉ email Google mà bạn muốn dùng để đăng nhập chạy thử nghiệm vào.
+     - > [!WARNING]
+     > Nếu bạn bỏ qua bước này hoặc nhập sai email, Google sẽ trả về lỗi **"Access blocked: Authorization Error"** khi bạn cố gắng đăng nhập.
+   - Nhấp **Save and Continue** để hoàn thành màn hình cấu hình.
+4. **Tạo OAuth Client Credentials (Client ID & Client Secret)**:
+   - Truy cập đường dẫn: **[Credentials Manager](https://console.cloud.google.com/apis/credentials)** (Hoặc chọn tab **Credentials** từ menu bên trái).
+   - Nhấp **+ Create Credentials** (Tạo thông tin xác thực) -> Chọn **OAuth client ID**.
+   - Chọn **Application type** là **Web application** (Ứng dụng web).
+   - Đặt tên Client (ví dụ: `DMS Web Client`).
+   - Cuộn xuống phần **Authorized redirect URIs (URI chuyển hướng được ủy quyền)**:
+     - Nhấp **+ Add URI** và điền chính xác địa chỉ callback của server DMS:
        `http://localhost:3000/api/google/callback`
-       *(Nếu bạn đang chạy DMS qua một tên miền/đường hầm công khai HTTPS như ngrok, hãy thêm một dòng URI nữa trỏ về địa chỉ đó, ví dụ: `https://xxxx.lhr.life/api/google/callback`)*.
-     - Nhấp **Create (Tạo)**.
-     - Copy hai chuỗi ký tự **Client ID** và **Client Secret** vừa được tạo.
+     - > [!TIP]
+     > Nếu bạn đang chạy DMS qua một tên miền/đường hầm công khai HTTPS (như ngrok hoặc localtunnel), hãy nhấp **+ Add URI** lần nữa và thêm địa chỉ công khai tương ứng, ví dụ: `https://xxxx.ngrok-free.app/api/google/callback`.
+   - Nhấp **Create (Tạo)** ở cuối trang.
+   - Một cửa sổ nhỏ xuất hiện, hãy sao chép (copy) và lưu lại hai chuỗi:
+     - **Client ID** (Mã khách hàng)
+     - **Client Secret** (Mật khẩu khách hàng)
 
-- **Cách chạy**:
-  1. Mở Dashboard [http://localhost:3000](http://localhost:3000), click nút **Google Docs** (màu xanh lá) tại dòng tài liệu muốn sửa.
-  2. Nhập các thông tin `OAuth Client ID` và `OAuth Client Secret` vừa lấy được ở trên vào form cấu hình.
-  3. Click **Lưu và Tiếp tục**, sau đó click **Kết nối tài khoản Google** để tiến hành đăng nhập và cấp quyền thông qua Popup.
-  4. Sau khi kết nối thành công, nhấn **Đẩy tài liệu lên Google Drive** để tạo tệp tạm, chỉnh sửa trực tiếp trên Google Docs ở tab mới, sau đó quay lại trang DMS bấm **Đồng bộ thay đổi về Server DMS** để cập nhật dữ liệu. Khi xong việc, bấm **Hoàn tất & Dọn dẹp** để giải phóng file tạm trên Drive.
+#### 🚀 Cách chạy và sử dụng:
+1. Truy cập trang quản trị DMS tại địa chỉ [http://localhost:3000](http://localhost:3000).
+2. Nhấp vào nút **Google Docs** (màu xanh lá) tại dòng tài liệu bạn muốn chỉnh sửa.
+3. Điền **Client ID** và **Client Secret** vừa lấy ở bước trên vào biểu mẫu cấu hình và nhấp **Lưu và Tiếp tục**.
+4. Nhấp nút **Kết nối tài khoản Google**. Một cửa sổ popup sẽ hiển thị yêu cầu bạn đăng nhập tài khoản Google (dùng đúng email đã thêm vào *Test Users* ở bước 3).
+5. Khi trình duyệt cảnh báo *"Google haven't verified this app"*, nhấp chọn **Advanced (Nâng cao)** -> Chọn **Go to DMS Portal (unsafe)** để tiếp tục cấp quyền truy cập Google Drive.
+6. Sau khi kết nối thành công, bạn thực hiện các thao tác:
+   - **Đẩy tài liệu lên Google Drive**: Tạo một bản sao tệp `.docx` tạm thời dạng Google Doc trên Drive của bạn và mở tab mới để bạn chỉnh sửa trực tiếp.
+   - **Đồng bộ thay đổi về Server DMS**: Sau khi chỉnh sửa xong ở tab Google Docs (Google tự động lưu), quay lại trang DMS và bấm nút này để server kéo file Word mới nhất về lưu đè vào SQLite/Server vật lý.
+   - **Hoàn tất & Dọn dẹp**: Bấm nút này sau khi xong việc để xóa hoàn toàn tệp tạm thời trên Drive của bạn, giải phóng bộ nhớ và bảo mật dữ liệu.
 
 ---
 

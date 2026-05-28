@@ -1,0 +1,21 @@
+# Dependency directories
+node_modules/
+
+# Local databases & storage
+dms.db
+dms.db-journal
+documents/*.docx
+documents/
+
+# Google OAuth secrets & tokens
+google-oauth-credentials.json
+
+# Log files
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db

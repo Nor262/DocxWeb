@@ -346,6 +346,170 @@ app.get('/api/documents/:id/edit-url', requireAuth, async (req, res) => {
   }
 });
 
+// Sharing APIs
+
+// 1. Get current editors
+app.get('/api/documents/:id/editors', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const userEmail = req.session.user.email;
+
+  try {
+    // Verify current user is editor
+    const isEditor = await dbGet(
+      'SELECT 1 FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, userEmail]
+    );
+    if (!isEditor) {
+      return res.status(403).json({ error: 'Forbidden: You do not have access to this document' });
+    }
+
+    const editors = await dbAll(
+      'SELECT email FROM document_editors WHERE document_id = ?',
+      [id]
+    );
+    res.json(editors.map(e => e.email));
+  } catch (err) {
+    console.error('Error fetching editors:', err);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// 2. Add an editor
+app.post('/api/documents/:id/editors', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const { email } = req.body;
+  const userEmail = req.session.user.email;
+
+  if (!email || !email.includes('@')) {
+    return res.status(400).json({ error: 'Email không hợp lệ' });
+  }
+
+  try {
+    // Verify current user is editor
+    const isEditor = await dbGet(
+      'SELECT 1 FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, userEmail]
+    );
+    if (!isEditor) {
+      return res.status(403).json({ error: 'Forbidden: You do not have access to this document' });
+    }
+
+    // Check if already an editor
+    const existing = await dbGet(
+      'SELECT 1 FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, email]
+    );
+    if (existing) {
+      return res.status(400).json({ error: 'Người dùng này đã có quyền truy cập' });
+    }
+
+    // Get google file ID
+    const mapping = await dbGet(
+      'SELECT google_file_id FROM google_documents WHERE document_id = ?',
+      [id]
+    );
+    if (!mapping) {
+      return res.status(404).json({ error: 'Google mapping details not found' });
+    }
+
+    const googleFileId = mapping.google_file_id;
+    const drive = await getDriveInstance();
+
+    // Call Google API to grant permission
+    console.log(`[Google Share] Granting writer permission to ${email} for file ${googleFileId}...`);
+    await drive.permissions.create({
+      fileId: googleFileId,
+      requestBody: {
+        role: 'writer',
+        type: 'user',
+        emailAddress: email
+      }
+    });
+
+    // Save to SQLite
+    await dbRun(
+      'INSERT INTO document_editors (document_id, email) VALUES (?, ?)',
+      [id, email]
+    );
+
+    res.json({ success: true, message: 'Đã cấp quyền chỉnh sửa thành công!' });
+  } catch (err) {
+    console.error('Error adding editor:', err);
+    res.status(500).json({ error: 'Failed to add editor: ' + err.message });
+  }
+});
+
+// 3. Remove an editor
+app.delete('/api/documents/:id/editors/:email', requireAuth, async (req, res) => {
+  const { id, email } = req.params;
+  const userEmail = req.session.user.email;
+
+  try {
+    // Verify current user is editor
+    const isEditor = await dbGet(
+      'SELECT 1 FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, userEmail]
+    );
+    if (!isEditor) {
+      return res.status(403).json({ error: 'Forbidden: You do not have access to this document' });
+    }
+
+    // Check editor count to prevent removing the last editor
+    const editors = await dbAll(
+      'SELECT email FROM document_editors WHERE document_id = ?',
+      [id]
+    );
+    if (editors.length <= 1) {
+      return res.status(400).json({ error: 'Không thể xóa thành viên duy nhất của tài liệu này!' });
+    }
+
+    // Get google file ID
+    const mapping = await dbGet(
+      'SELECT google_file_id FROM google_documents WHERE document_id = ?',
+      [id]
+    );
+    if (!mapping) {
+      return res.status(404).json({ error: 'Google mapping details not found' });
+    }
+
+    const googleFileId = mapping.google_file_id;
+    const drive = await getDriveInstance();
+
+    // Retrieve permission ID for this email on Google Drive
+    console.log(`[Google Share] Finding permission ID for email ${email}...`);
+    const permissionsList = await drive.permissions.list({
+      fileId: googleFileId,
+      fields: 'permissions(id, emailAddress)'
+    });
+
+    const permission = permissionsList.data.permissions.find(
+      p => p.emailAddress && p.emailAddress.toLowerCase() === email.toLowerCase()
+    );
+
+    if (permission) {
+      console.log(`[Google Share] Deleting permission ID ${permission.id} on Google Drive...`);
+      await drive.permissions.delete({
+        fileId: googleFileId,
+        permissionId: permission.id
+      });
+    } else {
+      console.warn('[Google Share] Permission not found on Drive, continuing to delete from SQLite.');
+    }
+
+    // Remove from SQLite
+    await dbRun(
+      'DELETE FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, email]
+    );
+
+    res.json({ success: true, message: 'Đã gỡ quyền chỉnh sửa thành công!' });
+  } catch (err) {
+    console.error('Error removing editor:', err);
+    res.status(500).json({ error: 'Failed to remove editor: ' + err.message });
+  }
+});
+
+
 // 3. Download DOCX file from Google Drive central folder
 app.get('/api/documents/:id/download', requireAuth, async (req, res) => {
   const { id } = req.params;

@@ -159,6 +159,15 @@ document.addEventListener('DOMContentLoaded', () => {
             <button class="btn btn-primary" onclick="editDocGoogle(${doc.id})" style="background-color: #0f9d58; border-color: #0f9d58; color: white;" title="Sửa bằng Google Docs (Đồng bộ Drive trực tuyến)">
               Google Docs
             </button>
+            <button class="btn btn-secondary" onclick="openShareModal(${doc.id}, '${escapeHTML(doc.name)}')" title="Quản lý thành viên/chia sẻ" style="background-color: #7c3aed; border-color: #7c3aed; color: white; display: flex; align-items: center; gap: 4px;">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+              Thành viên
+            </button>
             <button class="btn btn-secondary" onclick="downloadDoc(${doc.id}, '${escapeHTML(doc.name)}')">
               <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.5" fill="none">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -244,6 +253,30 @@ document.addEventListener('DOMContentLoaded', () => {
         btnSubmitCreateDoc.disabled = false;
         btnSubmitCreateDoc.innerText = 'Tạo tài liệu';
       });
+  }
+
+  // Share modal event listeners
+  const btnCloseShareModal = document.getElementById('btn-close-share-modal');
+  const btnSubmitShare = document.getElementById('btn-submit-share');
+  const shareEmailInput = document.getElementById('share-email-input');
+
+  if (btnCloseShareModal) {
+    btnCloseShareModal.addEventListener('click', () => {
+      document.getElementById('share-modal').classList.remove('active');
+    });
+  }
+
+  if (btnSubmitShare) {
+    btnSubmitShare.addEventListener('click', () => {
+      window.addMember();
+    });
+  }
+  if (shareEmailInput) {
+    shareEmailInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') {
+        window.addMember();
+      }
+    });
   }
 
   // Helper to prevent HTML Injection
@@ -348,4 +381,150 @@ function showToast(message, type = 'success') {
       toast.remove();
     }, 300);
   }, 4000);
+}
+
+// Global Share Modal Functions
+let activeShareDocId = null;
+
+window.openShareModal = function(id, name) {
+  activeShareDocId = id;
+  const modal = document.getElementById('share-modal');
+  const title = document.getElementById('share-modal-title');
+  const emailInput = document.getElementById('share-email-input');
+  
+  if (title) title.textContent = `Quản lý thành viên: ${name}`;
+  if (emailInput) emailInput.value = '';
+  
+  if (modal) modal.classList.add('active');
+  window.loadMembers(id);
+};
+
+window.loadMembers = function(id) {
+  const membersList = document.getElementById('share-members-list');
+  if (membersList) {
+    membersList.innerHTML = '<div style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 10px;">Đang tải danh sách thành viên...</div>';
+  }
+  
+  fetch(`/api/documents/${id}/editors`)
+    .then(res => {
+      if (!res.ok) throw new Error('Không thể tải danh sách thành viên');
+      return res.json();
+    })
+    .then(emails => {
+      renderMembers(id, emails);
+    })
+    .catch(err => {
+      if (membersList) {
+        membersList.innerHTML = `<div style="color: var(--danger); font-size: 13px; text-align: center; padding: 10px;">Lỗi: ${err.message}</div>`;
+      }
+    });
+};
+
+function renderMembers(id, emails) {
+  const membersList = document.getElementById('share-members-list');
+  if (!membersList) return;
+  
+  if (emails.length === 0) {
+    membersList.innerHTML = '<div style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 10px;">Không có thành viên nào khác.</div>';
+    return;
+  }
+  
+  membersList.innerHTML = '';
+  emails.forEach(email => {
+    const initials = email.substring(0, 2).toUpperCase();
+    const div = document.createElement('div');
+    div.className = 'member-item';
+    div.style = 'display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background-color: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: 8px; margin-bottom: 4px;';
+    
+    div.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 10px; overflow: hidden; max-width: 75%;">
+        <div style="width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, var(--primary), var(--success)); display: flex; align-items: center; justify-content: center; font-weight: bold; color: white; font-size: 12px; flex-shrink: 0;">
+          ${initials}
+        </div>
+        <span style="font-size: 14px; color: var(--text-main); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHTMLGlobal(email)}</span>
+      </div>
+      <button class="btn btn-secondary btn-danger" style="padding: 4px 8px; font-size: 12px; height: 28px; border-radius: 6px; cursor: pointer;" onclick="window.removeMember(${id}, '${escapeHTMLGlobal(email)}')">Gỡ quyền</button>
+    `;
+    membersList.appendChild(div);
+  });
+}
+
+window.addMember = function() {
+  if (!activeShareDocId) return;
+  const emailInput = document.getElementById('share-email-input');
+  const email = emailInput ? emailInput.value.trim() : '';
+  const btnSubmit = document.getElementById('btn-submit-share');
+  
+  if (!email) {
+    showToast('Vui lòng nhập email!', 'danger');
+    return;
+  }
+  
+  if (btnSubmit) {
+    btnSubmit.disabled = true;
+    btnSubmit.textContent = 'Đang thêm...';
+  }
+  
+  fetch(`/api/documents/${activeShareDocId}/editors`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ email })
+  })
+    .then(res => {
+      if (!res.ok) {
+        return res.json().then(data => { throw new Error(data.error || 'Lỗi thêm thành viên') });
+      }
+      return res.json();
+    })
+    .then(result => {
+      showToast('Đã cấp quyền truy cập thành công!', 'success');
+      if (emailInput) emailInput.value = '';
+      window.loadMembers(activeShareDocId);
+    })
+    .catch(err => {
+      showToast(err.message, 'danger');
+    })
+    .finally(() => {
+      if (btnSubmit) {
+        btnSubmit.disabled = false;
+        btnSubmit.textContent = 'Thêm quyền';
+      }
+    });
+};
+
+window.removeMember = function(docId, email) {
+  if (!confirm(`Bạn có chắc chắn muốn gỡ quyền truy cập của ${email}?`)) {
+    return;
+  }
+  
+  fetch(`/api/documents/${docId}/editors/${encodeURIComponent(email)}`, {
+    method: 'DELETE'
+  })
+    .then(res => {
+      if (!res.ok) {
+        return res.json().then(data => { throw new Error(data.error || 'Lỗi gỡ thành viên') });
+      }
+      return res.json();
+    })
+    .then(result => {
+      showToast('Đã gỡ quyền truy cập thành công!', 'success');
+      window.loadMembers(docId);
+    })
+    .catch(err => {
+      showToast(err.message, 'danger');
+    });
+};
+
+function escapeHTMLGlobal(str) {
+  return str.replace(/[&<>'"]/g,
+    tag => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      "'": '&#39;',
+      '"': '&quot;'
+    }[tag] || tag)
+  );
 }

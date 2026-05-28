@@ -270,7 +270,23 @@ function editDocOnlyOffice(id) {
 }
 
 function editDocGoogle(id) {
-  window.location.href = `/google-docs-editor.html?id=${id}`;
+  fetch(`/api/documents/${id}/edit-url`)
+    .then(res => {
+      if (!res.ok) {
+        return res.json().then(data => { throw new Error(data.error || 'Không thể lấy liên kết chỉnh sửa Google Docs') });
+      }
+      return res.json();
+    })
+    .then(data => {
+      if (data.edit_url) {
+        window.open(data.edit_url, '_blank');
+      } else {
+        showToast('Không tìm thấy liên kết chỉnh sửa!', 'danger');
+      }
+    })
+    .catch(err => {
+      showToast(err.message, 'danger');
+    });
 }
 
 function downloadDoc(id, name) {

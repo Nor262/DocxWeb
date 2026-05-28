@@ -276,7 +276,15 @@ app.post('/api/auth/logout', (req, res) => {
 
 // 1. Get list of all documents
 app.get('/api/documents', requireAuth, (req, res) => {
-  db.all('SELECT id, name, size_kb, updated_at FROM documents ORDER BY updated_at DESC', [], (err, rows) => {
+  const userEmail = req.session.user.email;
+  const sql = `
+    SELECT d.id, d.name, d.size_kb, d.updated_at 
+    FROM documents d
+    INNER JOIN document_editors de ON d.id = de.document_id
+    WHERE de.email = ?
+    ORDER BY d.updated_at DESC
+  `;
+  db.all(sql, [userEmail], (err, rows) => {
     if (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -304,26 +312,91 @@ app.get('/api/documents/:id', requireAuth, (req, res) => {
   });
 });
 
-// 3. Download DOCX file from physical storage
-app.get('/api/documents/:id/download', requireAuth, (req, res) => {
+app.get('/api/documents/:id/edit-url', requireAuth, async (req, res) => {
   const { id } = req.params;
-  db.get('SELECT name FROM documents WHERE id = ?', [id], (err, row) => {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
-    if (!row) {
-      return res.status(404).json({ error: 'Document not found' });
+  const userEmail = req.session.user.email;
+
+  try {
+    // 1. Verify user is allowed to access/edit this document
+    const isEditor = await dbGet(
+      'SELECT 1 FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, userEmail]
+    );
+    if (!isEditor) {
+      return res.status(403).json({ error: 'Forbidden: You do not have access to this document' });
     }
 
-    const docxPath = path.join(DOCUMENTS_DIR, `${id}.docx`);
-    if (!fs.existsSync(docxPath)) {
-      return res.status(404).json({ error: 'DOCX binary file not found on disk' });
+    // 2. Fetch the google file id
+    const row = await dbGet(
+      'SELECT google_file_id FROM google_documents WHERE document_id = ?',
+      [id]
+    );
+    if (!row) {
+      return res.status(404).json({ error: 'Google file mapping not found' });
     }
+
+    const googleFileId = row.google_file_id;
+    res.json({
+      google_file_id: googleFileId,
+      edit_url: `https://docs.google.com/document/d/${googleFileId}/edit`
+    });
+  } catch (err) {
+    console.error('Error fetching edit-url:', err);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// 3. Download DOCX file from Google Drive central folder
+app.get('/api/documents/:id/download', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const userEmail = req.session.user.email;
+
+  try {
+    // 1. Verify user permission
+    const isEditor = await dbGet(
+      'SELECT 1 FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, userEmail]
+    );
+    if (!isEditor) {
+      return res.status(403).json({ error: 'Forbidden: You do not have access to this document' });
+    }
+
+    // 2. Fetch document name and google file ID
+    const row = await dbGet(
+      `SELECT d.name, gd.google_file_id 
+       FROM documents d 
+       INNER JOIN google_documents gd ON d.id = gd.document_id 
+       WHERE d.id = ?`,
+      [id]
+    );
+
+    if (!row) {
+      return res.status(404).json({ error: 'Document or Google Drive file mapping not found' });
+    }
+
+    const { name, google_file_id } = row;
+    const drive = await getDriveInstance();
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(row.name)}"`);
-    res.sendFile(docxPath);
-  });
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(name)}"`);
+
+    console.log(`[Google Download] Exporting file ID ${google_file_id} from Drive as DOCX...`);
+    const driveResponse = await drive.files.export({
+      fileId: google_file_id,
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    }, { responseType: 'stream' });
+
+    driveResponse.data.on('error', (err) => {
+      console.error('[Google Download] Stream error:', err);
+    });
+
+    driveResponse.data.pipe(res);
+  } catch (err) {
+    console.error('Error exporting/downloading document:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to download document: ' + err.message });
+    }
+  }
 });
 
 // 3b. Get server local network IP address (for ONLYOFFICE container network resolution)
@@ -523,26 +596,50 @@ app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req
 });
 
 // 5. Delete document from system
-app.delete('/api/documents/:id', requireAuth, (req, res) => {
+app.delete('/api/documents/:id', requireAuth, async (req, res) => {
   const { id } = req.params;
-  db.run('DELETE FROM documents WHERE id = ?', [id], function(err) {
-    if (err) {
-      return res.status(500).json({ error: err.message });
+  const userEmail = req.session.user.email;
+
+  try {
+    // 1. Check if user is in document_editors
+    const isEditor = await dbGet(
+      'SELECT 1 FROM document_editors WHERE document_id = ? AND email = ?',
+      [id, userEmail]
+    );
+    if (!isEditor) {
+      return res.status(403).json({ error: 'Forbidden: You do not have permission to delete this document' });
     }
-    if (this.changes === 0) {
+
+    // 2. Retrieve google_file_id
+    const mapping = await dbGet(
+      'SELECT google_file_id FROM google_documents WHERE document_id = ?',
+      [id]
+    );
+
+    // 3. Delete file from Google Drive (if mapping exists)
+    if (mapping && mapping.google_file_id) {
+      try {
+        const drive = await getDriveInstance();
+        console.log(`[Google Delete] Deleting file ${mapping.google_file_id} from Drive...`);
+        await drive.files.delete({
+          fileId: mapping.google_file_id
+        });
+      } catch (driveErr) {
+        console.warn('[Google Delete] Failed to delete file from Drive (might already be deleted):', driveErr.message);
+      }
+    }
+
+    // 4. Delete from SQLite tables
+    const result = await dbRun('DELETE FROM documents WHERE id = ?', [id]);
+    if (result.changes === 0) {
       return res.status(404).json({ error: 'Document not found' });
     }
 
-    const docxPath = path.join(DOCUMENTS_DIR, `${id}.docx`);
-
-    try {
-      if (fs.existsSync(docxPath)) fs.unlinkSync(docxPath);
-    } catch (unlinkErr) {
-      console.error('Error deleting physical files:', unlinkErr);
-    }
-
     res.json({ success: true, message: 'Xóa tài liệu thành công!' });
-  });
+  } catch (err) {
+    console.error('Error deleting document:', err);
+    res.status(500).json({ error: 'Failed to delete document: ' + err.message });
+  }
 });
 
 // --- WOPI PROTOCOL ENDPOINTS ---

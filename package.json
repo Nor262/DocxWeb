@@ -8,8 +8,10 @@
     "dev": "node --watch server.js"
   },
   "dependencies": {
+    "cookie-parser": "^1.4.7",
     "docx": "^9.6.1",
     "express": "^4.19.2",
+    "googleapis": "^172.0.0",
     "multer": "^1.4.5-lts.1",
     "sqlite3": "^5.1.7"
   }

@@ -52,6 +52,34 @@ const db = new sqlite3.Database(DB_PATH, (err) => {
   }
 });
 
+// Database Helpers for Promises
+function dbRun(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, function(err) {
+      if (err) reject(err);
+      else resolve(this);
+    });
+  });
+}
+
+function dbGet(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.get(sql, params, (err, row) => {
+      if (err) reject(err);
+      else resolve(row);
+    });
+  });
+}
+
+function dbAll(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.all(sql, params, (err, rows) => {
+      if (err) reject(err);
+      else resolve(rows);
+    });
+  });
+}
+
 // Create tables and seed data if empty
 function initializeDatabase() {
   db.all("PRAGMA table_info(documents)", (err, columns) => {
@@ -336,35 +364,75 @@ app.post('/api/documents/create', requireAuth, async (req, res) => {
   try {
     const docxBuffer = await generateDocxBuffer(title, content, colorHex);
     const sizeKb = (docxBuffer.length / 1024).toFixed(2);
+    const creatorEmail = req.session.user.email;
 
-    db.run(
-      'INSERT INTO documents (name, size_kb) VALUES (?, ?)',
-      [name, sizeKb],
-      function(err) {
-        if (err) {
-          return res.status(500).json({ error: err.message });
-        }
-        
-        const docId = this.lastID;
-        const docxPath = path.join(DOCUMENTS_DIR, `${docId}.docx`);
-        
-        try {
-          fs.writeFileSync(docxPath, docxBuffer);
-          
-          res.status(201).json({
-            id: docId,
-            name: name,
-            size_kb: sizeKb,
-            updated_at: new Date().toISOString()
-          });
-        } catch (writeErr) {
-          console.error('Error writing physical files on create:', writeErr);
-          res.status(500).json({ error: 'Failed to write physical files' });
-        }
+    // 1. Get Drive instance and ensure folder exists
+    const drive = await getDriveInstance();
+    const folderId = await ensureStorageFolderExists();
+
+    if (!folderId) {
+      return res.status(500).json({ error: 'Google Drive storage is not configured or authenticated' });
+    }
+
+    // 2. Upload to Google Drive and convert to Google Docs format
+    const { Readable } = require('stream');
+    const fileMetadata = {
+      name: name.replace('.docx', ''), // title on Drive without extension
+      mimeType: 'application/vnd.google-apps.document',
+      parents: [folderId]
+    };
+    const media = {
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      body: Readable.from(docxBuffer)
+    };
+
+    console.log('[Google Create] Uploading to central folder on Drive...');
+    const driveResponse = await drive.files.create({
+      requestBody: fileMetadata,
+      media: media,
+      fields: 'id'
+    });
+
+    const googleFileId = driveResponse.data.id;
+    console.log(`[Google Create] File created on Drive. ID: ${googleFileId}`);
+
+    // 3. Share the file with creator (Gmail address)
+    await drive.permissions.create({
+      fileId: googleFileId,
+      requestBody: {
+        role: 'writer',
+        type: 'user',
+        emailAddress: creatorEmail
       }
+    });
+    console.log(`[Google Create] Shared file ${googleFileId} with creator ${creatorEmail}`);
+
+    // 4. Save metadata to SQLite
+    const docResult = await dbRun(
+      'INSERT INTO documents (name, size_kb, creator_email) VALUES (?, ?, ?)',
+      [name, sizeKb, creatorEmail]
     );
+    const docId = docResult.lastID;
+
+    await dbRun(
+      'INSERT INTO google_documents (document_id, google_file_id) VALUES (?, ?)',
+      [docId, googleFileId]
+    );
+
+    await dbRun(
+      'INSERT INTO document_editors (document_id, email) VALUES (?, ?)',
+      [docId, creatorEmail]
+    );
+
+    res.status(201).json({
+      id: docId,
+      name: name,
+      size_kb: sizeKb,
+      updated_at: new Date().toISOString()
+    });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to create document' });
+    console.error('Error creating document on Drive/SQLite:', err);
+    res.status(500).json({ error: 'Failed to create document: ' + err.message });
   }
 });
 
@@ -381,34 +449,77 @@ app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req
 
   const docxBuffer = req.file.buffer;
   const sizeKb = (docxBuffer.length / 1024).toFixed(2);
+  const creatorEmail = req.session.user.email;
 
-  db.run(
-    'INSERT INTO documents (name, size_kb) VALUES (?, ?)',
-    [name, sizeKb],
-    function(err) {
-      if (err) {
-        console.error('Error inserting uploaded document:', err.message);
-        return res.status(500).json({ error: 'Lỗi lưu tệp vào cơ sở dữ liệu' });
-      }
-      
-      const docId = this.lastID;
-      const docxPath = path.join(DOCUMENTS_DIR, `${docId}.docx`);
-      
-      try {
-        fs.writeFileSync(docxPath, docxBuffer);
-        
-        res.status(201).json({
-          id: docId,
-          name: name,
-          size_kb: sizeKb,
-          updated_at: new Date().toISOString()
-        });
-      } catch (writeErr) {
-        console.error('Error writing physical files on upload:', writeErr);
-        res.status(500).json({ error: 'Lỗi lưu file vật lý' });
-      }
+  try {
+    // 1. Get Drive instance and ensure folder exists
+    const drive = await getDriveInstance();
+    const folderId = await ensureStorageFolderExists();
+
+    if (!folderId) {
+      return res.status(500).json({ error: 'Google Drive storage is not configured or authenticated' });
     }
-  );
+
+    // 2. Upload to Google Drive and convert to Google Docs format
+    const { Readable } = require('stream');
+    const fileMetadata = {
+      name: name.replace('.docx', ''), // title on Drive without extension
+      mimeType: 'application/vnd.google-apps.document',
+      parents: [folderId]
+    };
+    const media = {
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      body: Readable.from(docxBuffer)
+    };
+
+    console.log('[Google Upload] Uploading to central folder on Drive...');
+    const driveResponse = await drive.files.create({
+      requestBody: fileMetadata,
+      media: media,
+      fields: 'id'
+    });
+
+    const googleFileId = driveResponse.data.id;
+    console.log(`[Google Upload] File uploaded on Drive. ID: ${googleFileId}`);
+
+    // 3. Share the file with creator (Gmail address)
+    await drive.permissions.create({
+      fileId: googleFileId,
+      requestBody: {
+        role: 'writer',
+        type: 'user',
+        emailAddress: creatorEmail
+      }
+    });
+    console.log(`[Google Upload] Shared file ${googleFileId} with creator ${creatorEmail}`);
+
+    // 4. Save metadata to SQLite
+    const docResult = await dbRun(
+      'INSERT INTO documents (name, size_kb, creator_email) VALUES (?, ?, ?)',
+      [name, sizeKb, creatorEmail]
+    );
+    const docId = docResult.lastID;
+
+    await dbRun(
+      'INSERT INTO google_documents (document_id, google_file_id) VALUES (?, ?)',
+      [docId, googleFileId]
+    );
+
+    await dbRun(
+      'INSERT INTO document_editors (document_id, email) VALUES (?, ?)',
+      [docId, creatorEmail]
+    );
+
+    res.status(201).json({
+      id: docId,
+      name: name,
+      size_kb: sizeKb,
+      updated_at: new Date().toISOString()
+    });
+  } catch (err) {
+    console.error('Error uploading document to Drive/SQLite:', err);
+    res.status(500).json({ error: 'Failed to upload document: ' + err.message });
+  }
 });
 
 // 5. Delete document from system
@@ -611,13 +722,72 @@ app.post('/api/onlyoffice/callback', (req, res) => {
 
 const CREDENTIALS_PATH = path.join(__dirname, 'google-oauth-credentials.json');
 
+const { google } = require('googleapis');
+
 let googleCredentials = {
   client_id: '',
   client_secret: '',
   access_token: '',
   refresh_token: '',
-  expiry_date: 0
+  expiry_date: 0,
+  storage_folder_id: ''
 };
+
+async function getDriveInstance() {
+  const token = await getValidAccessToken();
+  const auth = new google.auth.OAuth2(
+    googleCredentials.client_id,
+    googleCredentials.client_secret
+  );
+  auth.setCredentials({
+    access_token: token
+  });
+  return google.drive({ version: 'v3', auth });
+}
+
+async function ensureStorageFolderExists() {
+  if (!googleCredentials.access_token) return null;
+  
+  if (googleCredentials.storage_folder_id) {
+    return googleCredentials.storage_folder_id;
+  }
+
+  try {
+    const drive = await getDriveInstance();
+    console.log('[Google Folder] Checking if DMS_Storage folder exists...');
+    
+    const response = await drive.files.list({
+      q: "name = 'DMS_Storage' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+      fields: 'files(id, name)',
+      spaces: 'drive'
+    });
+    
+    let folderId;
+    if (response.data.files && response.data.files.length > 0) {
+      folderId = response.data.files[0].id;
+      console.log(`[Google Folder] DMS_Storage folder found. ID: ${folderId}`);
+    } else {
+      console.log('[Google Folder] DMS_Storage folder not found. Creating a new one...');
+      const fileMetadata = {
+        name: 'DMS_Storage',
+        mimeType: 'application/vnd.google-apps.folder'
+      };
+      const folder = await drive.files.create({
+        resource: fileMetadata,
+        fields: 'id'
+      });
+      folderId = folder.data.id;
+      console.log(`[Google Folder] Created new DMS_Storage folder. ID: ${folderId}`);
+    }
+    
+    googleCredentials.storage_folder_id = folderId;
+    saveCredentialsToFile();
+    return folderId;
+  } catch (err) {
+    console.error('[Google Folder] Error ensuring storage folder exists:', err);
+    throw err;
+  }
+}
 
 // Load saved Google OAuth credentials & tokens on startup
 if (fs.existsSync(CREDENTIALS_PATH)) {
@@ -625,6 +795,11 @@ if (fs.existsSync(CREDENTIALS_PATH)) {
     const saved = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
     googleCredentials = { ...googleCredentials, ...saved };
     console.log('[Google Integration] Loaded saved Google OAuth credentials & tokens.');
+    if (googleCredentials.access_token) {
+      setTimeout(() => {
+        ensureStorageFolderExists().catch(err => console.error('[Google Folder] Startup setup failed:', err));
+      }, 1000);
+    }
   } catch (err) {
     console.error('[Google Integration] Failed to load saved credentials:', err);
   }
@@ -815,6 +990,9 @@ app.get('/api/google/callback', async (req, res) => {
     }
     googleCredentials.expiry_date = Date.now() + (tokenResponse.expires_in * 1000);
     saveCredentialsToFile();
+
+    // Trigger storage folder setup
+    ensureStorageFolderExists().catch(err => console.error('[Google Folder] Setup failed:', err));
 
     res.send(`
       <script>
